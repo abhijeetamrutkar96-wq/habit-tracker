@@ -333,6 +333,7 @@ body {
 .habit-dot:active { transform: scale(0.8); }
 .habit-dot.unscheduled { opacity: 0.45; }
 .habit-dot.filled { background: var(--accent-3); opacity: 1; }
+.habit-dot.missed { background: #ff6b6b; opacity: 1; }
 .habit-dot.today-outline { box-shadow: 0 0 0 2px var(--text-dim); }
 
 .check-btn {
@@ -351,6 +352,12 @@ body {
 }
 .check-btn.done {
   background: linear-gradient(135deg, var(--accent-3), #2bb98d);
+  border-color: transparent;
+  color: white;
+  transform: scale(1.05);
+}
+.check-btn.missed {
+  background: linear-gradient(135deg, #ff6b6b, #e5484d);
   border-color: transparent;
   color: white;
   transform: scale(1.05);
@@ -618,6 +625,7 @@ body {
 .cal-cell.empty { visibility: hidden; cursor: default; }
 .cal-cell.today { box-shadow: 0 0 0 2px var(--accent); }
 .cal-cell.done { background: var(--accent-3); color: white; }
+.cal-cell.missed { background: #ff6b6b; color: white; }
 .cal-cell.unscheduled { opacity: 0.35; }
 
 .stats-motivation {
