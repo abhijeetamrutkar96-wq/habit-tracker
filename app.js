@@ -210,8 +210,17 @@
     return habit.days.includes(dayOfWeek(date));
   }
 
+  // habit.log[key] is one of: true (done), "missed" (explicitly marked not
+  // done), or absent (never touched). For every stat/streak/analytics
+  // calculation, "missed" and "absent" are deliberately treated identically
+  // — isDone() is the only place that distinction would matter, and it
+  // already only recognizes the literal `true` value as complete.
   function isDone(habit, key) {
-    return !!habit.log[key];
+    return habit.log[key] === true;
+  }
+
+  function isMissed(habit, key) {
+    return habit.log[key] === "missed";
   }
 
   // current streak counting back from today, only counting scheduled days
@@ -225,8 +234,11 @@
       if (isScheduled(habit, cursor)) {
         if (isDone(habit, key)) {
           streak++;
-        } else if (key === todayKey()) {
-          // today not done yet, doesn't break the streak, just don't count it
+        } else if (key === todayKey() && habit.log[key] === undefined) {
+          // today genuinely untouched (haven't gotten to it yet) — grace
+          // period, doesn't break the streak. An *explicit* "missed" mark on
+          // today is a conscious "I didn't do this" and breaks it immediately,
+          // same as any other day.
         } else {
           break;
         }
@@ -255,7 +267,7 @@
   }
 
   function totalCheckinsForHabit(habit) {
-    return Object.values(habit.log).filter(Boolean).length;
+    return Object.values(habit.log).filter((v) => v === true).length;
   }
 
   // stats for a given calendar month (0-indexed month)
@@ -279,7 +291,7 @@
   }
 
   function totalCheckins() {
-    const habitCheckins = habits.reduce((sum, h) => sum + Object.values(h.log).filter(Boolean).length, 0);
+    const habitCheckins = habits.reduce((sum, h) => sum + Object.values(h.log).filter((v) => v === true).length, 0);
     return habitCheckins + todoCompletions;
   }
 
@@ -472,6 +484,7 @@
     habits.forEach((h) => {
       const scheduled = isScheduled(h, now);
       const done = isDone(h, key);
+      const missed = isMissed(h, key);
       const streak = currentStreak(h);
       const justCompleted = h.id === celebrateHabitId;
 
@@ -483,10 +496,11 @@
       const dotsHtml = Array.from({ length: 7 }).map((_, i) => {
         const d = daysAgo(6 - i);
         const dKey = toKey(d);
-        const filled = isDone(h, dKey);
+        const dotDone = isDone(h, dKey);
+        const dotMissed = isMissed(h, dKey);
         const isToday = dKey === key;
         const dimScheduled = !isScheduled(h, d);
-        return `<button type="button" class="habit-dot ${filled ? "filled" : ""} ${isToday ? "today-outline" : ""} ${dimScheduled ? "unscheduled" : ""}" data-dot-toggle="${h.id}" data-dot-date="${dKey}" title="${d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}" aria-label="Toggle ${dKey}"></button>`;
+        return `<button type="button" class="habit-dot ${dotDone ? "filled" : ""} ${dotMissed ? "missed" : ""} ${isToday ? "today-outline" : ""} ${dimScheduled ? "unscheduled" : ""}" data-dot-toggle="${h.id}" data-dot-date="${dKey}" title="${d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}" aria-label="Cycle ${dKey}"></button>`;
       }).join("");
 
       card.innerHTML = `
@@ -500,8 +514,8 @@
         </div>
         <button class="habit-icon-btn" data-stats="${h.id}" aria-label="View stats">📊</button>
         <button class="habit-icon-btn" data-edit="${h.id}" aria-label="Edit habit">✎</button>
-        <button class="check-btn ${done ? "done" : ""} ${justCompleted ? "just-completed" : ""}" data-toggle="${h.id}" ${scheduled ? "" : "disabled"} aria-label="Mark done">
-          ${done ? "✓" : ""}
+        <button class="check-btn ${done ? "done" : ""} ${missed ? "missed" : ""} ${justCompleted ? "just-completed" : ""}" data-toggle="${h.id}" ${scheduled ? "" : "disabled"} aria-label="${done ? "Mark as missed" : missed ? "Clear status" : "Mark done"}">
+          ${done ? "✓" : missed ? "✕" : ""}
         </button>
       `;
       habitListEl.appendChild(card);
@@ -729,13 +743,20 @@
     toggleHabitDate(id, todayKey());
   }
 
+  // Cycles a day through three states on each click: untouched -> done (✓) ->
+  // explicitly missed (✕) -> back to untouched. "Missed" exists purely so you
+  // can consciously log "I didn't do this" instead of leaving it ambiguous —
+  // it counts identically to "untouched" everywhere else (streaks, stats,
+  // analytics all already only recognize the literal `true` done state).
   function toggleHabitDate(id, dateKey) {
     const h = habits.find((x) => x.id === id);
     if (!h) return;
     if (dateKey > todayKey()) return; // can't mark future days
 
     let justCompleted = false;
-    if (h.log[dateKey]) {
+    if (h.log[dateKey] === true) {
+      h.log[dateKey] = "missed";
+    } else if (h.log[dateKey] === "missed") {
       delete h.log[dateKey];
     } else {
       h.log[dateKey] = true;
@@ -1060,9 +1081,10 @@
       // when you got around to adding it here, and you should still be able
       // to backfill that history. Only the future is off-limits.
       const done = isDone(h, dKey);
+      const missed = isMissed(h, dKey);
       const scheduled = isScheduled(h, d);
       const isToday = dKey === todayKey();
-      cellsHtml += `<button type="button" class="cal-cell ${done ? "done" : ""} ${!scheduled && !done ? "unscheduled" : ""} ${isToday ? "today" : ""}" data-cal-date="${dKey}" ${isFuture ? "disabled" : ""}>${day}</button>`;
+      cellsHtml += `<button type="button" class="cal-cell ${done ? "done" : ""} ${missed ? "missed" : ""} ${!scheduled && !done && !missed ? "unscheduled" : ""} ${isToday ? "today" : ""}" data-cal-date="${dKey}" ${isFuture ? "disabled" : ""}>${day}</button>`;
     }
     $("#statsCalendar").innerHTML = cellsHtml;
     $("#statsCalendar").querySelectorAll("[data-cal-date]").forEach((btn) => {
