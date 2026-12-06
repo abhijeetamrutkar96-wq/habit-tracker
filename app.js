@@ -16,6 +16,10 @@
   // Lifetime tally of to-dos ever completed. Kept separate from the todos list
   // so the count survives auto-expiry and manual deletion of finished items.
   const TODO_COMPLETIONS_KEY = "momentum_todo_completions_v1";
+  // Per-day count of to-dos completed ({ "YYYY-MM-DD": n }). Feeds the
+  // total-check-ins time series; the lifetime tally above stays the source of
+  // truth for the headline number.
+  const TODO_LOG_KEY = "momentum_todo_log_v1";
   // Which badge unlocks the user has already been celebrated for, so we only
   // throw confetti the moment a badge is newly earned, not on every render.
   const SEEN_BADGES_KEY = "momentum_seen_badges_v1";
@@ -38,7 +42,7 @@
   // which user is currently logged in) is shared by the device itself.
   const USER_SCOPED_KEYS = new Set([
     STORAGE_KEY, DELETED_KEY, TODOS_KEY, DELETED_TODOS_KEY,
-    TODO_COMPLETIONS_KEY, SEEN_BADGES_KEY, CELEBRATED_KEY,
+    TODO_COMPLETIONS_KEY, TODO_LOG_KEY, SEEN_BADGES_KEY, CELEBRATED_KEY,
     MAX_STREAK_KEY, TOKEN_KEY, LAST_SYNC_KEY, SYNC_GIST_KEY,
   ]);
 
@@ -65,6 +69,7 @@
   let deletedTodoIds = {};
   let forceTodoCompletionsReset = false;
   let todoCompletions = 0;
+  let todoLog = {};
   let seenBadges = null;
 
   // Populates all per-user state from localStorage. Must only run once
@@ -80,6 +85,7 @@
       todoCompletions = todos.filter((t) => t.done).length;
       save(TODO_COMPLETIONS_KEY, todoCompletions);
     }
+    todoLog = load(TODO_LOG_KEY, {});
     seenBadges = load(SEEN_BADGES_KEY, null);
   }
 
@@ -319,6 +325,74 @@
       if (scheduled.every((h) => isDone(h, key))) count++;
     }
     return count;
+  }
+
+  // ---- Total check-ins over time -------------------------------------
+  // Habit check-ins are dated by their log entries; to-do completions by
+  // todoLog. To-dos finished before dated logging existed have no date, so
+  // they're held as a baseline that sits under the whole curve. That keeps the
+  // last point equal to the "Total check-ins" number everywhere else.
+  function dailyCheckinCounts() {
+    const counts = {};
+    habits.forEach((h) => {
+      Object.entries(h.log).forEach(([k, v]) => {
+        if (v === true) counts[k] = (counts[k] || 0) + 1;
+      });
+    });
+    Object.entries(todoLog).forEach(([k, n]) => { counts[k] = (counts[k] || 0) + n; });
+    return counts;
+  }
+
+  function undatedTodoBaseline() {
+    const logged = Object.values(todoLog).reduce((a, b) => a + b, 0);
+    return Math.max(0, todoCompletions - logged);
+  }
+
+  // range: 30 | 90 | "all". Returns one point per day: { date, daily, total }.
+  function cumulativeCheckins(range) {
+    const counts = dailyCheckinCounts();
+    const keys = Object.keys(counts).sort();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const start = range === "all"
+      ? (keys.length ? parseKey(keys[0]) : today)
+      : daysAgo(range - 1);
+
+    let running = undatedTodoBaseline();
+    keys.forEach((k) => { if (parseKey(k) < start) running += counts[k]; });
+
+    const points = [];
+    for (const d = new Date(start); d <= today; d.setDate(d.getDate() + 1)) {
+      const key = toKey(d);
+      const daily = counts[key] || 0;
+      running += daily;
+      points.push({ date: key, daily, total: running });
+    }
+    return points;
+  }
+
+  const CHECKIN_MILESTONES = [10, 25, 50, 100, 150, 250, 400, 600, 1000, 1500, 2500, 4000, 6000, 10000];
+
+  function checkinSummary() {
+    const counts = dailyCheckinCounts();
+    const sumDays = (from, to) => {
+      let s = 0;
+      for (let i = from; i <= to; i++) s += counts[toKey(daysAgo(i))] || 0;
+      return s;
+    };
+    const last7 = sumDays(0, 6);
+    const prev7 = sumDays(7, 13);
+    const last30 = sumDays(0, 29);
+    let activeDays = 0;
+    for (let i = 0; i < 30; i++) if (counts[toKey(daysAgo(i))]) activeDays++;
+    const avg30 = last30 / 30;
+
+    const total = totalCheckins();
+    const next = CHECKIN_MILESTONES.find((m) => m > total) || null;
+    const prevMilestone = [...CHECKIN_MILESTONES].reverse().find((m) => m <= total) || 0;
+    const remaining = next ? next - total : 0;
+    const etaDays = next && avg30 > 0 ? Math.ceil(remaining / avg30) : null;
+    return { total, last7, prev7, avg30, activeDays, next, prevMilestone, remaining, etaDays };
   }
 
   function longestStreakEver() {
@@ -671,9 +745,17 @@
   function toggleTodo(id) {
     const t = todos.find((x) => x.id === id);
     if (!t) return;
+    const prevCompletedAt = t.completedAt;
     t.done = !t.done;
     t.completedAt = t.done ? Date.now() : null;
     t.updatedAt = Date.now();
+
+    // Date the completion for the check-ins time series: completing logs
+    // against today, un-checking removes it from the day it was completed.
+    const logDay = t.done ? todayKey() : toKey(new Date(prevCompletedAt || Date.now()));
+    const nextCount = Math.max(0, (todoLog[logDay] || 0) + (t.done ? 1 : -1));
+    if (nextCount === 0) delete todoLog[logDay]; else todoLog[logDay] = nextCount;
+    save(TODO_LOG_KEY, todoLog);
 
     // Completing adds to the lifetime tally; un-checking is an undo so it
     // rolls back. Deleting or auto-expiring a done item leaves the tally alone.
@@ -1196,6 +1278,143 @@
     }).join("");
   }
 
+  // ---- Total check-ins chart ------------------------------------------
+  let cumRange = 30;
+  let cumPoints = [];
+  let cumActive = -1;
+  const CUM_W = 300;
+  const CUM_H = 120;
+  const CUM_PAD = 8;
+
+  function fmtDay(key, withYear) {
+    return parseKey(key).toLocaleDateString(undefined, withYear
+      ? { month: "short", day: "numeric", year: "numeric" }
+      : { month: "short", day: "numeric" });
+  }
+
+  function cumGeometry() {
+    const totals = cumPoints.map((p) => p.total);
+    let lo = Math.min(...totals);
+    let hi = Math.max(...totals);
+    if (hi === lo) { lo -= 1; hi += 1; }
+    const padV = (hi - lo) * 0.08;
+    lo -= padV; hi += padV;
+    const n = cumPoints.length;
+    const x = (i) => (n === 1 ? CUM_W : (i / (n - 1)) * CUM_W);
+    const y = (v) => CUM_PAD + (1 - (v - lo) / (hi - lo)) * (CUM_H - CUM_PAD * 2);
+    return { x, y, lo, hi };
+  }
+
+  function setCumReadout(i) {
+    const p = cumPoints[i];
+    const isLatest = i === cumPoints.length - 1;
+    $("#cumValue").textContent = p.total;
+    $("#cumSub").textContent = isLatest && cumActive < 0
+      ? `Today · +${p.daily} today`
+      : `${fmtDay(p.date)} · +${p.daily} that day`;
+    const g = cumGeometry();
+    const xPct = (g.x(i) / CUM_W) * 100;
+    const yPct = (g.y(p.total) / CUM_H) * 100;
+    const cross = $("#cumCross");
+    const dot = $("#cumDot");
+    cross.style.left = `${xPct}%`;
+    dot.style.left = `${xPct}%`;
+    dot.style.top = `${yPct}%`;
+    cross.hidden = false;
+    dot.hidden = false;
+  }
+
+  function renderCumulative() {
+    cumPoints = cumulativeCheckins(cumRange);
+    cumActive = -1;
+    const g = cumGeometry();
+    const n = cumPoints.length;
+
+    const line = cumPoints
+      .map((p, i) => `${i === 0 ? "M" : "L"}${g.x(i).toFixed(2)},${g.y(p.total).toFixed(2)}`)
+      .join(" ");
+    const area = `${line} L${CUM_W},${CUM_H} L0,${CUM_H} Z`;
+    $("#cumSvg").innerHTML = `
+      <defs>
+        <linearGradient id="cumFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#7c5cff" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#7c5cff" stop-opacity="0.02" />
+        </linearGradient>
+      </defs>
+      <path d="${area}" fill="url(#cumFill)" stroke="none" />
+      <path d="${line}" fill="none" stroke="#7c5cff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+    `;
+
+    $("#cumYMax").textContent = Math.round(g.hi);
+    $("#cumYMin").textContent = Math.max(0, Math.round(g.lo));
+    $("#cumX0").textContent = fmtDay(cumPoints[0].date);
+    $("#cumX1").textContent = n > 2 ? fmtDay(cumPoints[Math.floor((n - 1) / 2)].date) : "";
+    $("#cumX2").textContent = "Today";
+
+    document.querySelectorAll("#cumRange .seg-btn").forEach((b) => {
+      const on = String(b.dataset.range) === String(cumRange);
+      b.classList.toggle("selected", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+
+    const first = cumPoints[0].total - cumPoints[0].daily;
+    const last = cumPoints[n - 1].total;
+    $("#cumPlot").setAttribute(
+      "aria-label",
+      `Total check-ins rose from ${first} to ${last} over ${n} days. Use left and right arrow keys to read each day.`
+    );
+    setCumReadout(n - 1);
+
+    // Stats tiles + next-milestone progress
+    const s = checkinSummary();
+    $("#cumLast7").textContent = s.last7;
+    const diff = s.last7 - s.prev7;
+    $("#cumLast7Delta").textContent = diff === 0
+      ? "same as the 7 days before"
+      : `${diff > 0 ? "▲" : "▼"} ${Math.abs(diff)} vs the 7 days before`;
+    $("#cumAvg").textContent = s.avg30 >= 10 ? Math.round(s.avg30) : (Math.round(s.avg30 * 10) / 10);
+    $("#cumActive").textContent = `${s.activeDays}/30`;
+
+    if (s.next) {
+      const span = s.next - s.prevMilestone;
+      const pct = Math.max(0, Math.min(100, ((s.total - s.prevMilestone) / span) * 100));
+      $("#cumMilestoneText").textContent = s.etaDays !== null
+        ? `${s.remaining} more to reach ${s.next} — about ${s.etaDays} day${s.etaDays === 1 ? "" : "s"} at your 30-day pace`
+        : `${s.remaining} more to reach ${s.next} — check something off to get moving`;
+      $("#cumMilestoneFill").style.width = `${pct}%`;
+    } else {
+      $("#cumMilestoneText").textContent = "Every milestone cleared. Legendary.";
+      $("#cumMilestoneFill").style.width = "100%";
+    }
+  }
+
+  function cumIndexFromEvent(e) {
+    const rect = $("#cumPlot").getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    return Math.round(frac * (cumPoints.length - 1));
+  }
+
+  (function wireCumulative() {
+    const plot = $("#cumPlot");
+    plot.addEventListener("pointermove", (e) => { cumActive = cumIndexFromEvent(e); setCumReadout(cumActive); });
+    plot.addEventListener("pointerdown", (e) => { cumActive = cumIndexFromEvent(e); setCumReadout(cumActive); });
+    plot.addEventListener("pointerleave", () => { cumActive = -1; setCumReadout(cumPoints.length - 1); });
+    plot.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const cur = cumActive < 0 ? cumPoints.length - 1 : cumActive;
+      cumActive = Math.min(cumPoints.length - 1, Math.max(0, cur + (e.key === "ArrowRight" ? 1 : -1)));
+      setCumReadout(cumActive);
+    });
+    plot.addEventListener("blur", () => { cumActive = -1; setCumReadout(cumPoints.length - 1); });
+    document.querySelectorAll("#cumRange .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        cumRange = b.dataset.range === "all" ? "all" : Number(b.dataset.range);
+        renderCumulative();
+      });
+    });
+  })();
+
   function renderAnalytics() {
     const hasHabits = habits.length > 0;
     $("#analyticsEmpty").hidden = hasHabits;
@@ -1207,6 +1426,7 @@
     $("#anaLongestStreak").textContent = longestStreakEver();
     $("#anaAvg30").textContent = `${avgCompletionLastNDays(30)}%`;
 
+    renderCumulative();
     renderTrendChart();
     renderHabitBars();
     renderDowChart();
@@ -1284,6 +1504,8 @@
     save(DELETED_TODOS_KEY, deletedTodoIds);
     todoCompletions = 0;
     save(TODO_COMPLETIONS_KEY, todoCompletions);
+    todoLog = {};
+    save(TODO_LOG_KEY, todoLog);
     // A deliberate wipe must beat the usual monotonic merge, otherwise the
     // remote tally would flow straight back in on the next sync.
     forceTodoCompletionsReset = true;
@@ -1384,7 +1606,7 @@
   }
 
   async function createPersonalSyncGist(token) {
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, updatedAt: 0 };
     const res = await fetch("https://api.github.com/gists", {
       method: "POST",
       headers: {
@@ -1413,7 +1635,7 @@
     if (!res.ok) throw new Error(res.status === 401 ? "Invalid token" : `GitHub error ${res.status}`);
     const gist = await res.json();
     const raw = gist.files && gist.files[GIST_FILENAME] && gist.files[GIST_FILENAME].content;
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, updatedAt: 0 };
     if (!raw) return empty;
     try {
       const parsed = JSON.parse(raw);
@@ -1423,6 +1645,7 @@
         todos: Array.isArray(parsed.todos) ? parsed.todos : [],
         deletedTodoIds: parsed.deletedTodoIds || {},
         todoCompletions: parsed.todoCompletions || 0,
+        todoLog: parsed.todoLog || {},
         updatedAt: parsed.updatedAt || 0,
       };
     } catch {
@@ -1446,6 +1669,12 @@
   // Merges two data sets without ever losing a completed check-in:
   // habit logs are unioned, metadata conflicts resolved by most-recent edit,
   // and deletions propagate via timestamped tombstones.
+  function mergeCountMaps(a, b) {
+    const out = { ...b };
+    for (const [k, v] of Object.entries(a)) out[k] = Math.max(out[k] || 0, v);
+    return out;
+  }
+
   function mergeData(local, remote) {
     const mergedDeleted = { ...remote.deletedIds };
     for (const [id, ts] of Object.entries(local.deletedIds)) {
@@ -1499,6 +1728,12 @@
       todoCompletions: forceTodoCompletionsReset
         ? (local.todoCompletions || 0)
         : Math.max(local.todoCompletions || 0, remote.todoCompletions || 0),
+      // Per-day counts merge by taking the higher value for each day, the same
+      // never-roll-backwards rule as the lifetime tally (a deliberate reset
+      // here wins instead).
+      todoLog: forceTodoCompletionsReset
+        ? { ...(local.todoLog || {}) }
+        : mergeCountMaps(local.todoLog || {}, remote.todoLog || {}),
       updatedAt: Date.now(),
     };
   }
@@ -1536,7 +1771,7 @@
     try {
       const gistId = await ensureSyncGistId(token);
       const remote = await fetchRemote(token, gistId);
-      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions };
+      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions, todoLog };
       const merged = mergeData(local, remote);
 
       habits = merged.habits;
@@ -1544,6 +1779,8 @@
       todos = merged.todos;
       deletedTodoIds = merged.deletedTodoIds;
       todoCompletions = merged.todoCompletions;
+      todoLog = merged.todoLog;
+      save(TODO_LOG_KEY, todoLog);
       save(STORAGE_KEY, habits);
       save(DELETED_KEY, deletedIds);
       save(TODOS_KEY, todos);
