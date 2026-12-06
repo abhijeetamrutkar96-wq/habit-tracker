@@ -354,6 +354,53 @@
       </div>
 
       <section class="analytics-section">
+        <h3>Total check-ins</h3>
+        <div class="card cum-card">
+          <div class="cum-head">
+            <div>
+              <div id="cumValue" class="cum-value">0</div>
+              <div id="cumSub" class="cum-sub"></div>
+            </div>
+            <div id="cumRange" class="seg" role="group" aria-label="Time range">
+              <button type="button" class="seg-btn" data-range="30">30D</button>
+              <button type="button" class="seg-btn" data-range="90">90D</button>
+              <button type="button" class="seg-btn" data-range="all">All</button>
+            </div>
+          </div>
+          <div class="cum-plot-wrap">
+            <div class="cum-yaxis"><span id="cumYMax"></span><span id="cumYMin"></span></div>
+            <div id="cumPlot" class="cum-plot" tabindex="0" role="img" aria-label="Total check-ins over time">
+              <svg id="cumSvg" viewBox="0 0 300 120" preserveAspectRatio="none"></svg>
+              <div id="cumCross" class="cum-cross" hidden></div>
+              <div id="cumDot" class="cum-dot" hidden></div>
+            </div>
+          </div>
+          <div class="cum-xlabels"><span id="cumX0"></span><span id="cumX1"></span><span id="cumX2"></span></div>
+
+          <div class="cum-stats">
+            <div class="cum-stat">
+              <span id="cumLast7" class="cum-stat-num">0</span>
+              <span class="cum-stat-label">Last 7 days</span>
+              <span id="cumLast7Delta" class="cum-stat-delta"></span>
+            </div>
+            <div class="cum-stat">
+              <span id="cumAvg" class="cum-stat-num">0</span>
+              <span class="cum-stat-label">Per day · 30d avg</span>
+            </div>
+            <div class="cum-stat">
+              <span id="cumActive" class="cum-stat-num">0/30</span>
+              <span class="cum-stat-label">Active days</span>
+            </div>
+          </div>
+
+          <div class="cum-milestone">
+            <p id="cumMilestoneText" class="cum-milestone-text"></p>
+            <div class="habit-bar-track"><div id="cumMilestoneFill" class="cum-milestone-fill"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="analytics-section">
         <h3>Last 30 days</h3>
         <div class="card trend-card">
           <svg id="trendChart" viewBox="0 0 300 110" preserveAspectRatio="none" class="trend-svg"></svg>
