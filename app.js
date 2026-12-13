@@ -20,6 +20,11 @@
   // total-check-ins time series; the lifetime tally above stays the source of
   // truth for the headline number.
   const TODO_LOG_KEY = "momentum_todo_log_v1";
+  // "Remember": free-form notes and important dates, one list per user.
+  const MEMORIES_KEY = "momentum_memories_v1";
+  const DELETED_MEMORIES_KEY = "momentum_deleted_memories_v1";
+  // The last day we showed the "something is happening today" heads-up.
+  const REMINDED_KEY = "momentum_reminded_v1";
   // Which badge unlocks the user has already been celebrated for, so we only
   // throw confetti the moment a badge is newly earned, not on every render.
   const SEEN_BADGES_KEY = "momentum_seen_badges_v1";
@@ -42,7 +47,8 @@
   // which user is currently logged in) is shared by the device itself.
   const USER_SCOPED_KEYS = new Set([
     STORAGE_KEY, DELETED_KEY, TODOS_KEY, DELETED_TODOS_KEY,
-    TODO_COMPLETIONS_KEY, TODO_LOG_KEY, SEEN_BADGES_KEY, CELEBRATED_KEY,
+    TODO_COMPLETIONS_KEY, TODO_LOG_KEY, MEMORIES_KEY, DELETED_MEMORIES_KEY, REMINDED_KEY,
+    SEEN_BADGES_KEY, CELEBRATED_KEY,
     MAX_STREAK_KEY, TOKEN_KEY, LAST_SYNC_KEY, SYNC_GIST_KEY,
   ]);
 
@@ -70,6 +76,8 @@
   let forceTodoCompletionsReset = false;
   let todoCompletions = 0;
   let todoLog = {};
+  let memories = [];
+  let deletedMemoryIds = {};
   let seenBadges = null;
 
   // Populates all per-user state from localStorage. Must only run once
@@ -86,6 +94,8 @@
       save(TODO_COMPLETIONS_KEY, todoCompletions);
     }
     todoLog = load(TODO_LOG_KEY, {});
+    memories = load(MEMORIES_KEY, []);
+    deletedMemoryIds = load(DELETED_MEMORIES_KEY, {});
     seenBadges = load(SEEN_BADGES_KEY, null);
   }
 
@@ -806,6 +816,7 @@
   function renderAll() {
     renderHero();
     renderStats();
+    renderComingUp();
     renderHabitList();
     renderTodos();
     renderWeek();
@@ -1440,6 +1451,403 @@
   $("#analyticsBackBtn").addEventListener("click", () => { analyticsScreen.hidden = true; });
 
   /* ---------------------------------------------------------
+     Remember — notes and important dates
+  --------------------------------------------------------- */
+  const MEMORY_KINDS = {
+    birthday: { emoji: "🎂", label: "Birthday", repeat: "yearly", remind: 7 },
+    anniversary: { emoji: "💍", label: "Anniversary", repeat: "yearly", remind: 14 },
+    deadline: { emoji: "⏰", label: "Deadline", repeat: "once", remind: 30 },
+    other: { emoji: "📌", label: "Other", repeat: "once", remind: 14 },
+  };
+  const MEMORY_EMOJIS = ["🎂", "💍", "⏰", "📌", "🛂", "🎁", "🏍️", "🅿️", "🔑", "💡", "🏠", "📞", "🧾", "💊", "🚗", "✈️", "🐶", "📍", "💼", "🎓", "📝"];
+  const NOTE_DEFAULT_EMOJI = "📝";
+
+  const rememberScreen = $("#rememberScreen");
+  const memoryOverlay = $("#memoryOverlay");
+  let rememberTab = "dates"; // "dates" | "notes"
+  let rememberQuery = "";
+  let memEditingId = null;
+  let memType = "date"; // "date" | "note"
+  let memKind = "birthday";
+  let memRepeat = "yearly"; // "yearly" | "once"
+  let memEmoji = MEMORY_KINDS.birthday.emoji;
+
+  const startOfToday = () => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  };
+  const daysBetween = (a, b) => Math.round((b - a) / 86400000);
+
+  // Feb 29 in a non-leap year lands on Feb 28 instead of rolling into March.
+  function occurrenceInYear(year, month1, day) {
+    const d = new Date(year, month1 - 1, day);
+    return d.getMonth() === month1 - 1 ? d : new Date(year, month1, 0);
+  }
+
+  // Everything the UI needs to know about one dated memory, relative to today:
+  // the next time it happens, how many days away that is, and (for yearly
+  // ones) how many years it will have been.
+  function describeDate(m, today = startOfToday()) {
+    const [y, mo, d] = m.date.split("-").map(Number);
+    let when;
+    if (m.repeat === "yearly") {
+      when = occurrenceInYear(today.getFullYear(), mo, d);
+      if (when < today) when = occurrenceInYear(today.getFullYear() + 1, mo, d);
+    } else {
+      when = new Date(y, mo - 1, d);
+    }
+    const days = daysBetween(today, when);
+    const years = m.repeat === "yearly" ? when.getFullYear() - y : 0;
+    return { when, days, years, overdue: m.repeat !== "yearly" && days < 0 && !m.done };
+  }
+
+  function countdownLabel(info, done) {
+    if (done) return "Done";
+    const n = info.days;
+    if (n === 0) return "Today";
+    if (n === 1) return "Tomorrow";
+    if (n === -1) return "1 day overdue";
+    if (n < 0) return `${-n} days overdue`;
+    if (n < 60) return `in ${n} days`;
+    if (n < 730) return `in ${Math.round(n / 30.44)} months`;
+    return `in ${(n / 365.25).toFixed(1).replace(/\.0$/, "")} years`;
+  }
+
+  function yearsLabel(m, info) {
+    if (m.repeat !== "yearly" || info.years < 1) return "";
+    if (m.kind === "birthday") return `turning ${info.years}`;
+    if (m.kind === "anniversary") return `${info.years} year${info.years === 1 ? "" : "s"}`;
+    return "";
+  }
+
+  function chipClass(info, done) {
+    if (done) return "done";
+    if (info.overdue) return "overdue";
+    if (info.days <= 0) return "today";
+    if (info.days <= 7) return "soon";
+    return "";
+  }
+
+  const dateMemories = () => memories.filter((m) => m.type === "date");
+
+  // Dated items that deserve the dashboard's attention right now: overdue
+  // deadlines, plus anything inside its own "show from N days before" window.
+  function upcomingDates() {
+    const today = startOfToday();
+    return dateMemories()
+      .map((m) => ({ m, info: describeDate(m, today) }))
+      .filter(({ m, info }) => !m.done && (info.overdue || info.days <= (m.remindDays || 14)))
+      .sort((a, b) => a.info.days - b.info.days);
+  }
+
+  function saveMemories() {
+    save(MEMORIES_KEY, memories);
+    save(DELETED_MEMORIES_KEY, deletedMemoryIds);
+  }
+
+  function dateRowHtml(m, info, { edit, actions }) {
+    const when = info.when.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    const yl = yearsLabel(m, info);
+    const done = !!m.done;
+    const hook = edit ? `data-memory-edit="${m.id}"` : `data-open-remember="1"`;
+    const tick = actions && m.repeat !== "yearly"
+      ? `<button type="button" class="memo-done-btn" data-memory-done="${m.id}" aria-label="${done ? "Mark as not done" : "Mark as done"}">${done ? "↺" : "✓"}</button>`
+      : "";
+    return `
+      <div class="memo-row card ${done ? "is-done" : ""}" ${hook} role="button" tabindex="0">
+        <div class="memo-emoji">${escapeHtml(m.emoji || "📌")}</div>
+        <div class="memo-main">
+          <p class="memo-title">${escapeHtml(m.title)}</p>
+          <p class="memo-sub">${when}${yl ? ` · ${yl}` : ""}</p>
+          ${edit && m.text ? `<p class="memo-detail">${escapeHtml(m.text)}</p>` : ""}
+        </div>
+        <span class="memo-chip ${chipClass(info, done)}">${countdownLabel(info, done)}</span>
+        ${tick}
+      </div>`;
+  }
+
+  function noteCardHtml(m) {
+    const updated = new Date(m.updatedAt || m.createdAt || Date.now())
+      .toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    return `
+      <div class="memo-note card" data-memory-edit="${m.id}" role="button" tabindex="0">
+        <div class="memo-note-head">
+          <span class="memo-emoji">${escapeHtml(m.emoji || NOTE_DEFAULT_EMOJI)}</span>
+          <p class="memo-title">${escapeHtml(m.title)}</p>
+          ${m.pinned ? `<span class="memo-pin" title="Pinned" aria-label="Pinned">★</span>` : ""}
+        </div>
+        ${m.text ? `<p class="memo-text">${escapeHtml(m.text)}</p>` : ""}
+        <p class="memo-meta">Updated ${updated}</p>
+      </div>`;
+  }
+
+  function matchesQuery(m) {
+    if (!rememberQuery) return true;
+    const q = rememberQuery.toLowerCase();
+    return (m.title || "").toLowerCase().includes(q) || (m.text || "").toLowerCase().includes(q);
+  }
+
+  function renderComingUp() {
+    const items = upcomingDates();
+    $("#comingUp").hidden = items.length === 0;
+    if (!items.length) return;
+    $("#comingUpList").innerHTML = items
+      .slice(0, 3)
+      .map(({ m, info }) => dateRowHtml(m, info, { edit: false, actions: false }))
+      .join("");
+    $("#comingUpAll").textContent = items.length > 3 ? `See all (${items.length})` : "See all";
+  }
+
+  function renderRemember() {
+    document.querySelectorAll("#rememberTabs .seg-btn").forEach((b) => {
+      const on = b.dataset.tab === rememberTab;
+      b.classList.toggle("selected", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+
+    let html = "";
+    if (rememberTab === "dates") {
+      const today = startOfToday();
+      const items = dateMemories().filter(matchesQuery).map((m) => ({ m, info: describeDate(m, today) }));
+      const active = items.filter(({ m }) => !m.done).sort((a, b) => a.info.days - b.info.days);
+      const done = items.filter(({ m }) => m.done).sort((a, b) => b.info.days - a.info.days);
+      const section = (title, arr) => (arr.length
+        ? `<h3 class="memo-section-title">${title}</h3>${arr.map(({ m, info }) => dateRowHtml(m, info, { edit: true, actions: true })).join("")}`
+        : "");
+      html = section("Overdue", active.filter((x) => x.info.overdue))
+        + section("Upcoming", active.filter((x) => !x.info.overdue))
+        + section("Done", done);
+    } else {
+      html = memories
+        .filter((m) => m.type === "note" && matchesQuery(m))
+        .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updatedAt || 0) - (a.updatedAt || 0))
+        .map(noteCardHtml)
+        .join("");
+    }
+
+    $("#rememberList").innerHTML = html;
+    const empty = html === "";
+    $("#rememberEmpty").hidden = !empty;
+    if (empty) {
+      const searching = rememberQuery !== "";
+      $("#rememberEmptyTitle").textContent = searching
+        ? "🔍 Nothing matches"
+        : rememberTab === "dates" ? "📅 No dates yet" : "📝 No notes yet";
+      $("#rememberEmptyText").textContent = searching
+        ? "Try a different word."
+        : rememberTab === "dates"
+          ? "Add birthdays, anniversaries, renewals and deadlines — you'll get a heads-up on the dashboard."
+          : "Jot down things you'd otherwise forget — like which floor your bike is parked on.";
+    }
+  }
+
+  function openRemember(tab) {
+    if (tab) rememberTab = tab;
+    rememberScreen.hidden = false;
+    renderRemember();
+  }
+
+  function toggleMemoryDone(id) {
+    const m = memories.find((x) => x.id === id);
+    if (!m) return;
+    m.done = !m.done;
+    m.updatedAt = Date.now();
+    saveMemories();
+    renderRemember();
+    renderComingUp();
+    scheduleSync();
+    if (m.done) {
+      fireConfetti(30);
+      showToast("Ticked off ✅");
+    }
+  }
+
+  // Once per day, on first open: a heads-up for anything happening today.
+  function remindToday() {
+    const today = todayKey();
+    if (load(REMINDED_KEY, null) === today) return;
+    const due = upcomingDates().filter(({ info }) => info.days === 0);
+    if (!due.length) return;
+    save(REMINDED_KEY, today);
+    due.slice(0, 2).forEach(({ m }) => showToast(`${m.emoji || "📌"} Today: ${m.title}`));
+    if (due.some(({ m }) => m.kind === "birthday" || m.kind === "anniversary")) fireConfetti(60);
+  }
+
+  /* ---- add / edit modal ---- */
+  function buildMemoryEmojiPicker() {
+    $("#memEmoji").innerHTML = MEMORY_EMOJIS
+      .map((e) => `<button type="button" class="emoji-opt" data-emoji="${e}">${e}</button>`)
+      .join("");
+  }
+
+  function syncMemoryForm() {
+    $("#memTypeToggle").querySelectorAll("[data-mem-type]").forEach((b) => b.classList.toggle("selected", b.dataset.memType === memType));
+    $("#memKind").querySelectorAll("[data-mem-kind]").forEach((b) => b.classList.toggle("selected", b.dataset.memKind === memKind));
+    $("#memRepeat").querySelectorAll("[data-mem-repeat]").forEach((b) => b.classList.toggle("selected", b.dataset.memRepeat === memRepeat));
+    $("#memEmoji").querySelectorAll(".emoji-opt").forEach((b) => b.classList.toggle("selected", b.dataset.emoji === memEmoji));
+    $("#memDateFields").hidden = memType !== "date";
+    $("#memPinnedField").hidden = memType !== "note";
+    $("#memTitle").placeholder = memType === "note" ? "e.g. Bike parking spot" : "e.g. Passport renewal";
+    $("#memText").placeholder = memType === "note"
+      ? "e.g. Basement 2, near the lift, pillar B14"
+      : "e.g. Book the slot 3 months ahead — documents in the blue folder";
+    $("#memModalTitle").textContent = `${memEditingId ? "Edit" : "New"} ${memType === "note" ? "note" : "important date"}`;
+  }
+
+  function isDefaultMemoryEmoji(e) {
+    return e === NOTE_DEFAULT_EMOJI || Object.values(MEMORY_KINDS).some((k) => k.emoji === e);
+  }
+
+  function openMemoryModal(id) {
+    memEditingId = id || null;
+    const m = id ? memories.find((x) => x.id === id) : null;
+    memType = m ? m.type : rememberTab === "notes" ? "note" : "date";
+    memKind = m && m.kind ? m.kind : "birthday";
+    memRepeat = m && m.repeat ? m.repeat : MEMORY_KINDS[memKind].repeat;
+    memEmoji = m ? (m.emoji || NOTE_DEFAULT_EMOJI) : memType === "note" ? NOTE_DEFAULT_EMOJI : MEMORY_KINDS[memKind].emoji;
+    $("#memTitle").value = m ? m.title : "";
+    $("#memDate").value = m && m.date ? m.date : "";
+    $("#memRemind").value = String(m && m.remindDays ? m.remindDays : MEMORY_KINDS[memKind].remind);
+    $("#memText").value = m ? (m.text || "") : "";
+    $("#memPinned").checked = !!(m && m.pinned);
+    $("#memDeleteBtn").hidden = !m;
+    syncMemoryForm();
+    memoryOverlay.hidden = false;
+    setTimeout(() => $("#memTitle").focus(), 50);
+  }
+
+  function closeMemoryModal() {
+    memoryOverlay.hidden = true;
+    memEditingId = null;
+  }
+
+  function pickMemoryKind(kind) {
+    memKind = kind;
+    memRepeat = MEMORY_KINDS[kind].repeat;
+    memEmoji = MEMORY_KINDS[kind].emoji;
+    $("#memRemind").value = String(MEMORY_KINDS[kind].remind);
+    syncMemoryForm();
+  }
+
+  function pickMemoryType(type) {
+    if (type === memType) return;
+    memType = type;
+    if (isDefaultMemoryEmoji(memEmoji)) memEmoji = type === "note" ? NOTE_DEFAULT_EMOJI : MEMORY_KINDS[memKind].emoji;
+    syncMemoryForm();
+  }
+
+  function submitMemory(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const title = $("#memTitle").value.trim();
+    if (!title) { showToast("Give it a title"); return; }
+    const fields = { type: memType, title, text: $("#memText").value.trim(), emoji: memEmoji, updatedAt: Date.now() };
+
+    let date = null;
+    if (memType === "date") {
+      date = $("#memDate").value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { showToast("Pick a date"); return; }
+      Object.assign(fields, { date, kind: memKind, repeat: memRepeat, remindDays: Number($("#memRemind").value) || 14, pinned: false });
+    } else {
+      fields.pinned = $("#memPinned").checked;
+    }
+
+    const existing = memEditingId ? memories.find((x) => x.id === memEditingId) : null;
+    if (existing) {
+      const dateChanged = memType === "date" && existing.date !== date;
+      Object.assign(existing, fields);
+      if (memType === "note") {
+        ["date", "kind", "repeat", "remindDays", "done"].forEach((k) => { delete existing[k]; });
+      } else if (dateChanged) {
+        existing.done = false; // moved the date — it's a live item again
+      }
+    } else {
+      memories.push({
+        id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+        createdAt: Date.now(),
+        done: false,
+        ...fields,
+      });
+    }
+    saveMemories();
+    closeMemoryModal();
+    renderRemember();
+    renderComingUp();
+    scheduleSync();
+  }
+
+  function deleteMemory() {
+    if (!memEditingId) return;
+    if (!confirm("Delete this? This can't be undone.")) return;
+    memories = memories.filter((x) => x.id !== memEditingId);
+    deletedMemoryIds[memEditingId] = Date.now();
+    saveMemories();
+    closeMemoryModal();
+    renderRemember();
+    renderComingUp();
+    scheduleSync();
+  }
+
+  (function wireRemember() {
+    buildMemoryEmojiPicker();
+    $("#rememberToggle").addEventListener("click", () => openRemember());
+    $("#rememberBackBtn").addEventListener("click", () => { rememberScreen.hidden = true; });
+    $("#rememberAddBtn").addEventListener("click", () => openMemoryModal(null));
+    $("#comingUpAll").addEventListener("click", () => openRemember("dates"));
+
+    $("#rememberTabs").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-tab]");
+      if (!b) return;
+      rememberTab = b.dataset.tab;
+      renderRemember();
+    });
+    $("#rememberSearch").addEventListener("input", (e) => {
+      rememberQuery = e.target.value.trim();
+      renderRemember();
+    });
+
+    // Rows are re-rendered often, so listen once on the containers.
+    const activate = (e) => {
+      const done = e.target.closest("[data-memory-done]");
+      if (done) { e.stopPropagation(); toggleMemoryDone(done.dataset.memoryDone); return; }
+      const edit = e.target.closest("[data-memory-edit]");
+      if (edit) openMemoryModal(edit.dataset.memoryEdit);
+    };
+    $("#rememberList").addEventListener("click", activate);
+    $("#rememberList").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        if (e.target.closest("[data-memory-done]")) return;
+        const edit = e.target.closest("[data-memory-edit]");
+        if (edit) { e.preventDefault(); openMemoryModal(edit.dataset.memoryEdit); }
+      }
+    });
+    $("#comingUpList").addEventListener("click", (e) => {
+      if (e.target.closest("[data-open-remember]")) openRemember("dates");
+    });
+
+    $("#memTypeToggle").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-mem-type]");
+      if (b) pickMemoryType(b.dataset.memType);
+    });
+    $("#memKind").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-mem-kind]");
+      if (b) pickMemoryKind(b.dataset.memKind);
+    });
+    $("#memRepeat").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-mem-repeat]");
+      if (b) { memRepeat = b.dataset.memRepeat; syncMemoryForm(); }
+    });
+    $("#memEmoji").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-emoji]");
+      if (b) { memEmoji = b.dataset.emoji; syncMemoryForm(); }
+    });
+    $("#memoryForm").addEventListener("submit", submitMemory);
+    $("#memDeleteBtn").addEventListener("click", deleteMemory);
+    $("#memCancelBtn").addEventListener("click", closeMemoryModal);
+    memoryOverlay.addEventListener("click", (e) => { if (e.target === memoryOverlay) closeMemoryModal(); });
+  })();
+
+  /* ---------------------------------------------------------
      Theme
   --------------------------------------------------------- */
   function applyTheme(theme) {
@@ -1456,7 +1864,7 @@
      Export / Import / Reset
   --------------------------------------------------------- */
   $("#exportBtn").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify({ habits, todos, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ habits, todos, memories, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1475,6 +1883,10 @@
         if (Array.isArray(data.habits)) {
           habits = data.habits;
           todos = Array.isArray(data.todos) ? data.todos : [];
+          if (Array.isArray(data.memories)) {
+            memories = data.memories;
+            saveMemories();
+          }
           save(STORAGE_KEY, habits);
           save(TODOS_KEY, todos);
           renderAll();
@@ -1606,7 +2018,7 @@
   }
 
   async function createPersonalSyncGist(token) {
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, updatedAt: 0 };
     const res = await fetch("https://api.github.com/gists", {
       method: "POST",
       headers: {
@@ -1635,7 +2047,7 @@
     if (!res.ok) throw new Error(res.status === 401 ? "Invalid token" : `GitHub error ${res.status}`);
     const gist = await res.json();
     const raw = gist.files && gist.files[GIST_FILENAME] && gist.files[GIST_FILENAME].content;
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, updatedAt: 0 };
     if (!raw) return empty;
     try {
       const parsed = JSON.parse(raw);
@@ -1646,6 +2058,8 @@
         deletedTodoIds: parsed.deletedTodoIds || {},
         todoCompletions: parsed.todoCompletions || 0,
         todoLog: parsed.todoLog || {},
+        memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+        deletedMemoryIds: parsed.deletedMemoryIds || {},
         updatedAt: parsed.updatedAt || 0,
       };
     } catch {
@@ -1673,6 +2087,20 @@
     const out = { ...b };
     for (const [k, v] of Object.entries(a)) out[k] = Math.max(out[k] || 0, v);
     return out;
+  }
+
+  // Notes/dates merge by id, newest edit wins, and deletions travel as
+  // timestamped tombstones so a delete on one device sticks on the others.
+  function mergeMemories(local, remote) {
+    const deleted = mergeCountMaps(local.deletedMemoryIds || {}, remote.deletedMemoryIds || {});
+    const byId = new Map();
+    for (const m of remote.memories || []) byId.set(m.id, m);
+    for (const m of local.memories || []) {
+      const existing = byId.get(m.id);
+      if (!existing || (m.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(m.id, m);
+    }
+    const kept = [...byId.values()].filter((m) => !deleted[m.id] || deleted[m.id] < (m.updatedAt || 0));
+    return { memories: kept, deletedMemoryIds: deleted };
   }
 
   function mergeData(local, remote) {
@@ -1734,6 +2162,7 @@
       todoLog: forceTodoCompletionsReset
         ? { ...(local.todoLog || {}) }
         : mergeCountMaps(local.todoLog || {}, remote.todoLog || {}),
+      ...mergeMemories(local, remote),
       updatedAt: Date.now(),
     };
   }
@@ -1771,7 +2200,7 @@
     try {
       const gistId = await ensureSyncGistId(token);
       const remote = await fetchRemote(token, gistId);
-      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions, todoLog };
+      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions, todoLog, memories, deletedMemoryIds };
       const merged = mergeData(local, remote);
 
       habits = merged.habits;
@@ -1781,6 +2210,10 @@
       todoCompletions = merged.todoCompletions;
       todoLog = merged.todoLog;
       save(TODO_LOG_KEY, todoLog);
+      memories = merged.memories;
+      deletedMemoryIds = merged.deletedMemoryIds;
+      save(MEMORIES_KEY, memories);
+      save(DELETED_MEMORIES_KEY, deletedMemoryIds);
       save(STORAGE_KEY, habits);
       save(DELETED_KEY, deletedIds);
       save(TODOS_KEY, todos);
@@ -2013,6 +2446,7 @@
     applyTheme(savedTheme);
 
     renderAll();
+    remindToday();
     refreshSyncStatusDisplay();
     if (getToken()) doSync();
 
