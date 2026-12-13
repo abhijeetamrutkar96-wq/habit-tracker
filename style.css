@@ -879,7 +879,7 @@ body {
   opacity: 0;
   pointer-events: none;
   transition: all .3s cubic-bezier(.4,0,.2,1);
-  z-index: 200;
+  z-index: 600;
   max-width: 90vw;
   text-align: center;
 }
@@ -889,7 +889,7 @@ body {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 300;
+  z-index: 550;
   display: none;
 }
 
@@ -1096,4 +1096,94 @@ body {
 @media (max-width: 380px) {
   .cum-stats { grid-template-columns: repeat(2, 1fr); }
   .cum-value { font-size: 26px; }
+}
+
+/* ---------------------------------------------------------
+   Remember: notes and important dates
+--------------------------------------------------------- */
+.memo-overlay { z-index: 450; }
+
+.field input[type="date"], .field select, .field textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14.5px;
+  font-family: inherit;
+}
+.field textarea { resize: vertical; line-height: 1.5; min-height: 84px; }
+.field select { appearance: none; -webkit-appearance: none; }
+.field input[type="date"]:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-row .freq-opt { flex: none; padding: 8px 12px; }
+
+.check-row { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; font-size: 13.5px; font-weight: 600; }
+.check-row[hidden] { display: none; }
+.check-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+.memo-tabs { display: flex; width: 100%; margin-bottom: 12px; }
+.memo-tabs .seg-btn { flex: 1; font-size: 13px; padding: 8px 10px; }
+.memo-search {
+  width: 100%; margin-bottom: 14px; padding: 11px 14px;
+  border-radius: 12px; border: 1px solid var(--border);
+  background: var(--card-solid); color: var(--text);
+  font-size: 14px; font-family: inherit;
+}
+.memo-search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.memo-list { display: flex; flex-direction: column; gap: 10px; }
+.memo-section-title {
+  margin: 10px 2px 0; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--text-dim);
+}
+.memo-section-title:first-child { margin-top: 0; }
+
+.memo-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; }
+.memo-row.is-done { opacity: .55; }
+.memo-emoji {
+  width: 42px; height: 42px; flex: none; border-radius: 13px;
+  display: grid; place-items: center; font-size: 20px; background: var(--bg);
+}
+.memo-main { flex: 1; min-width: 0; }
+.memo-title { margin: 0; font-size: 14.5px; font-weight: 700; overflow-wrap: anywhere; }
+.memo-sub { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+.memo-detail {
+  margin: 6px 0 0; font-size: 12.5px; color: var(--text-dim); line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+.memo-chip {
+  flex: none; font-size: 11px; font-weight: 700; white-space: nowrap;
+  padding: 5px 9px; border-radius: 999px;
+  background: var(--bg); color: var(--text-dim); border: 1px solid var(--border);
+}
+.memo-chip.soon { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); border-color: transparent; }
+.memo-chip.today { background: linear-gradient(135deg, var(--accent), #9b7bff); color: #fff; border-color: transparent; }
+.memo-chip.overdue { background: #ff6b6b22; color: #c93a3f; border-color: transparent; }
+[data-theme="dark"] .memo-chip.overdue { color: #ff8a8f; }
+.memo-chip.done { background: transparent; }
+
+.memo-done-btn {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  border: 2px solid var(--border); background: transparent; color: var(--text-dim);
+  font-size: 15px; font-weight: 700; cursor: pointer;
+}
+.memo-done-btn:active { transform: scale(.88); }
+
+.memo-note { padding: 14px 16px; cursor: pointer; }
+.memo-note-head { display: flex; align-items: center; gap: 10px; }
+.memo-note-head .memo-title { flex: 1; }
+.memo-pin { color: var(--accent); font-size: 15px; flex: none; }
+.memo-text { margin: 10px 0 0; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memo-meta { margin: 10px 0 0; font-size: 11px; font-weight: 600; color: var(--text-dim); }
+
+/* five top-bar icons need to fit a phone */
+@media (max-width: 420px) {
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .icon-btn { width: 36px; height: 36px; font-size: 16px; }
+  .brand { font-size: 18px; gap: 8px; }
 }
