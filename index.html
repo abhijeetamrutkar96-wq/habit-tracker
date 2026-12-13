@@ -26,6 +26,7 @@
       <span class="brand-name">Momentum</span>
     </div>
     <div class="topbar-actions">
+      <button id="rememberToggle" class="icon-btn" title="Remember: notes &amp; important dates" aria-label="Remember: notes and important dates">🗒️</button>
       <button id="analyticsToggle" class="icon-btn" title="Analytics" aria-label="Analytics">📈</button>
       <button id="usersToggle" class="icon-btn" title="Manage users on this device" aria-label="Manage users on this device" hidden>👥</button>
       <button id="syncToggle" class="icon-btn" title="Sync settings" aria-label="Sync settings">☁️</button>
@@ -72,6 +73,15 @@
         <span class="stat-num" id="statPerfect">0</span>
         <span class="stat-label">⭐ Perfect days</span>
       </div>
+    </section>
+
+    <!-- Coming up (important dates inside their reminder window) -->
+    <section id="comingUp" class="section" hidden>
+      <div class="section-head">
+        <h2>Coming up</h2>
+        <button id="comingUpAll" class="link-btn">See all</button>
+      </div>
+      <div id="comingUpList" class="memo-list"></div>
     </section>
 
     <!-- Habits list -->
@@ -436,6 +446,104 @@
         </div>
       </section>
     </div>
+  </div>
+</div>
+
+<!-- Remember screen: important dates + notes -->
+<div id="rememberScreen" class="analytics-screen" hidden>
+  <header class="analytics-header">
+    <button id="rememberBackBtn" class="icon-btn" aria-label="Back to dashboard">←</button>
+    <h2>Remember</h2>
+    <button id="rememberAddBtn" class="icon-btn" aria-label="Add a note or date">＋</button>
+  </header>
+  <div class="analytics-body">
+    <div id="rememberTabs" class="seg memo-tabs" role="group" aria-label="Section">
+      <button type="button" class="seg-btn" data-tab="dates">📅 Dates</button>
+      <button type="button" class="seg-btn" data-tab="notes">📝 Notes</button>
+    </div>
+    <input id="rememberSearch" class="memo-search" type="search" placeholder="Search…" autocomplete="off" />
+    <div id="rememberList" class="memo-list"></div>
+    <div id="rememberEmpty" class="empty-state" hidden>
+      <p id="rememberEmptyTitle"></p>
+      <span id="rememberEmptyText"></span>
+    </div>
+  </div>
+</div>
+
+<!-- Add / edit a note or important date -->
+<div id="memoryOverlay" class="modal-overlay memo-overlay" hidden>
+  <div class="modal card">
+    <h3 id="memModalTitle">New note</h3>
+    <form id="memoryForm" novalidate>
+      <div class="field">
+        <span>What is it?</span>
+        <div id="memTypeToggle" class="freq-toggle">
+          <button type="button" class="freq-opt" data-mem-type="date">📅 Important date</button>
+          <button type="button" class="freq-opt" data-mem-type="note">📝 Note</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>Title</span>
+        <input type="text" id="memTitle" maxlength="80" autocomplete="off" />
+      </div>
+
+      <div id="memDateFields">
+        <div class="field">
+          <span>Kind</span>
+          <div id="memKind" class="chip-row">
+            <button type="button" class="freq-opt" data-mem-kind="birthday">🎂 Birthday</button>
+            <button type="button" class="freq-opt" data-mem-kind="anniversary">💍 Anniversary</button>
+            <button type="button" class="freq-opt" data-mem-kind="deadline">⏰ Deadline</button>
+            <button type="button" class="freq-opt" data-mem-kind="other">📌 Other</button>
+          </div>
+        </div>
+        <div class="field">
+          <span>Date</span>
+          <input type="date" id="memDate" />
+        </div>
+        <div class="field">
+          <span>Repeats</span>
+          <div id="memRepeat" class="freq-toggle">
+            <button type="button" class="freq-opt" data-mem-repeat="yearly">Every year</button>
+            <button type="button" class="freq-opt" data-mem-repeat="once">Just once</button>
+          </div>
+        </div>
+        <div class="field">
+          <span>Show on dashboard</span>
+          <select id="memRemind">
+            <option value="7">1 week before</option>
+            <option value="14">2 weeks before</option>
+            <option value="30">1 month before</option>
+            <option value="60">2 months before</option>
+            <option value="90">3 months before</option>
+            <option value="180">6 months before</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>Details (optional)</span>
+        <textarea id="memText" rows="4" maxlength="1000"></textarea>
+      </div>
+
+      <div class="field">
+        <span>Icon</span>
+        <div id="memEmoji" class="emoji-picker"></div>
+      </div>
+
+      <label id="memPinnedField" class="check-row">
+        <input type="checkbox" id="memPinned" />
+        <span>Pin to the top</span>
+      </label>
+
+      <div class="modal-actions">
+        <button type="button" id="memDeleteBtn" class="btn-danger" hidden>Delete</button>
+        <div class="spacer"></div>
+        <button type="button" id="memCancelBtn" class="btn-ghost">Cancel</button>
+        <button type="submit" class="btn-primary">Save</button>
+      </div>
+    </form>
   </div>
 </div>
 
