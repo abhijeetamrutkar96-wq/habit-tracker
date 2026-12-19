@@ -97,6 +97,23 @@
       </div>
     </section>
 
+    <!-- Daily to-dos -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Daily to-dos</h2>
+        <span id="dailyCount" class="todo-count"></span>
+      </div>
+      <form id="dailyForm" class="todo-add card">
+        <input type="text" id="dailyInput" maxlength="100" placeholder="Add something you do every day…" autocomplete="off" />
+        <button type="submit" class="btn-primary">Add</button>
+      </form>
+      <div id="dailyList" class="todo-list"></div>
+      <div id="dailyEmpty" class="empty-state" hidden>
+        <p>🔁 Nothing on your daily list</p>
+        <span>Add the small things you do every day. They come back fresh each morning, and every tick counts as a check-in.</span>
+      </div>
+    </section>
+
     <!-- To-Dos -->
     <section class="section">
       <div class="section-head">
