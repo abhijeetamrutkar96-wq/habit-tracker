@@ -25,6 +25,10 @@
   const DELETED_MEMORIES_KEY = "momentum_deleted_memories_v1";
   // The last day we showed the "something is happening today" heads-up.
   const REMINDED_KEY = "momentum_reminded_v1";
+  // Daily to-dos: the recurring list, its deletions, and per-day ticks.
+  const DAILY_TODOS_KEY = "momentum_daily_todos_v1";
+  const DELETED_DAILY_KEY = "momentum_deleted_daily_v1";
+  const DAILY_DONE_KEY = "momentum_daily_done_v1";
   // Which badge unlocks the user has already been celebrated for, so we only
   // throw confetti the moment a badge is newly earned, not on every render.
   const SEEN_BADGES_KEY = "momentum_seen_badges_v1";
@@ -48,6 +52,7 @@
   const USER_SCOPED_KEYS = new Set([
     STORAGE_KEY, DELETED_KEY, TODOS_KEY, DELETED_TODOS_KEY,
     TODO_COMPLETIONS_KEY, TODO_LOG_KEY, MEMORIES_KEY, DELETED_MEMORIES_KEY, REMINDED_KEY,
+    DAILY_TODOS_KEY, DELETED_DAILY_KEY, DAILY_DONE_KEY,
     SEEN_BADGES_KEY, CELEBRATED_KEY,
     MAX_STREAK_KEY, TOKEN_KEY, LAST_SYNC_KEY, SYNC_GIST_KEY,
   ]);
@@ -78,6 +83,9 @@
   let todoLog = {};
   let memories = [];
   let deletedMemoryIds = {};
+  let dailyTodos = [];
+  let deletedDailyIds = {};
+  let dailyDone = {};
   let seenBadges = null;
 
   // Populates all per-user state from localStorage. Must only run once
@@ -96,6 +104,9 @@
     todoLog = load(TODO_LOG_KEY, {});
     memories = load(MEMORIES_KEY, []);
     deletedMemoryIds = load(DELETED_MEMORIES_KEY, {});
+    dailyTodos = load(DAILY_TODOS_KEY, []);
+    deletedDailyIds = load(DELETED_DAILY_KEY, {});
+    dailyDone = load(DAILY_DONE_KEY, {});
     seenBadges = load(SEEN_BADGES_KEY, null);
   }
 
@@ -308,7 +319,7 @@
 
   function totalCheckins() {
     const habitCheckins = habits.reduce((sum, h) => sum + Object.values(h.log).filter((v) => v === true).length, 0);
-    return habitCheckins + todoCompletions;
+    return habitCheckins + todoCompletions + dailyDoneCount();
   }
 
   function scheduledToday() {
@@ -350,6 +361,7 @@
       });
     });
     Object.entries(todoLog).forEach(([k, n]) => { counts[k] = (counts[k] || 0) + n; });
+    Object.entries(dailyCountsByDate()).forEach(([k, n]) => { counts[k] = (counts[k] || 0) + n; });
     return counts;
   }
 
@@ -818,6 +830,7 @@
     renderStats();
     renderComingUp();
     renderHabitList();
+    renderDaily();
     renderTodos();
     renderWeek();
     renderBadges();
@@ -1451,6 +1464,132 @@
   $("#analyticsBackBtn").addEventListener("click", () => { analyticsScreen.hidden = true; });
 
   /* ---------------------------------------------------------
+     Daily to-dos — a lightweight list that resets every morning.
+     Not habits: no streaks, schedules or stats. Each tick is a check-in.
+     dailyDone is { "YYYY-MM-DD": { id: ±timestamp } }: positive = ticked,
+     negative = un-ticked later, so devices can merge by "latest change wins".
+  --------------------------------------------------------- */
+  let celebrateDailyId = null;
+
+  const isDailyTicked = (id, day) => ((dailyDone[day] || {})[id] || 0) > 0;
+
+  function dailyCountsByDate() {
+    const out = {};
+    for (const [day, ids] of Object.entries(dailyDone)) {
+      const n = Object.values(ids).filter((ts) => ts > 0).length;
+      if (n) out[day] = n;
+    }
+    return out;
+  }
+
+  // Lifetime ticks. Removing a daily to-do never takes its past ticks away.
+  function dailyDoneCount() {
+    return Object.values(dailyCountsByDate()).reduce((a, b) => a + b, 0);
+  }
+
+  function saveDaily() {
+    save(DAILY_TODOS_KEY, dailyTodos);
+    save(DELETED_DAILY_KEY, deletedDailyIds);
+    save(DAILY_DONE_KEY, dailyDone);
+  }
+
+  function renderDaily() {
+    const list = $("#dailyList");
+    const empty = $("#dailyEmpty");
+    const countEl = $("#dailyCount");
+    if (dailyTodos.length === 0) {
+      list.innerHTML = "";
+      empty.hidden = false;
+      countEl.textContent = "";
+      return;
+    }
+    empty.hidden = true;
+
+    const today = todayKey();
+    const done = dailyTodos.filter((t) => isDailyTicked(t.id, today)).length;
+    countEl.textContent = done === dailyTodos.length ? "All done today ✓" : `${done}/${dailyTodos.length} today`;
+
+    const sorted = [...dailyTodos].sort((a, b) =>
+      (isDailyTicked(a.id, today) ? 1 : 0) - (isDailyTicked(b.id, today) ? 1 : 0)
+      || (a.createdAt || 0) - (b.createdAt || 0));
+
+    list.innerHTML = sorted.map((t) => {
+      const ticked = isDailyTicked(t.id, today);
+      const just = t.id === celebrateDailyId;
+      return `
+      <div class="todo-item card ${ticked ? "done" : ""} ${just ? "just-completed" : ""}">
+        <button class="todo-check ${ticked ? "done" : ""} ${just ? "just-completed" : ""}" data-daily-toggle="${t.id}" aria-label="${ticked ? "Mark not done today" : "Mark done today"}">${ticked ? "✓" : ""}</button>
+        <span class="todo-text">${escapeHtml(t.text)}</span>
+        <button class="todo-delete" data-daily-delete="${t.id}" aria-label="Remove from daily list">✕</button>
+      </div>`;
+    }).join("");
+  }
+
+  function toggleDaily(id) {
+    if (!dailyTodos.some((t) => t.id === id)) return;
+    const today = todayKey();
+    const day = dailyDone[today] || (dailyDone[today] = {});
+    const wasTicked = isDailyTicked(id, today);
+    day[id] = (wasTicked ? -1 : 1) * Date.now();
+    saveDaily();
+
+    if (!wasTicked) celebrateDailyId = id;
+    renderDaily();
+    celebrateDailyId = null;
+    renderStats();
+    scheduleSync();
+
+    if (!wasTicked) {
+      const allDone = dailyTodos.every((t) => isDailyTicked(t.id, today));
+      if (allDone && dailyTodos.length > 1) {
+        fireConfetti(90);
+        showToast("🎉 Daily list cleared!");
+      } else {
+        fireConfetti(30);
+      }
+    }
+  }
+
+  function deleteDaily(id) {
+    dailyTodos = dailyTodos.filter((t) => t.id !== id);
+    deletedDailyIds[id] = Date.now();
+    saveDaily();
+    renderDaily();
+    scheduleSync();
+  }
+
+  function addDaily(text) {
+    const clean = (text || "").trim();
+    if (!clean) return false;
+    const now = Date.now();
+    dailyTodos.push({
+      id: crypto.randomUUID ? crypto.randomUUID() : String(now),
+      text: clean,
+      createdAt: now,
+      updatedAt: now,
+    });
+    saveDaily();
+    renderDaily();
+    scheduleSync();
+    return true;
+  }
+
+  (function wireDaily() {
+    $("#dailyForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const input = $("#dailyInput");
+      if (addDaily(input.value)) input.value = "";
+    });
+    // Rows are re-rendered often, so listen once on the container.
+    $("#dailyList").addEventListener("click", (e) => {
+      const tick = e.target.closest("[data-daily-toggle]");
+      if (tick) { toggleDaily(tick.dataset.dailyToggle); return; }
+      const del = e.target.closest("[data-daily-delete]");
+      if (del) deleteDaily(del.dataset.dailyDelete);
+    });
+  })();
+
+  /* ---------------------------------------------------------
      Remember — notes and important dates
   --------------------------------------------------------- */
   const MEMORY_KINDS = {
@@ -1864,7 +2003,7 @@
      Export / Import / Reset
   --------------------------------------------------------- */
   $("#exportBtn").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify({ habits, todos, memories, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ habits, todos, memories, dailyTodos, dailyDone, exportedAt: new Date().toISOString() }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1886,6 +2025,11 @@
           if (Array.isArray(data.memories)) {
             memories = data.memories;
             saveMemories();
+          }
+          if (Array.isArray(data.dailyTodos)) {
+            dailyTodos = data.dailyTodos;
+            dailyDone = data.dailyDone || {};
+            saveDaily();
           }
           save(STORAGE_KEY, habits);
           save(TODOS_KEY, todos);
@@ -1918,6 +2062,12 @@
     save(TODO_COMPLETIONS_KEY, todoCompletions);
     todoLog = {};
     save(TODO_LOG_KEY, todoLog);
+    // Daily to-dos are to-dos too: wipe the list and its tick history.
+    const wipedAt = Date.now();
+    dailyTodos.forEach((t) => { deletedDailyIds[t.id] = wipedAt; });
+    dailyTodos = [];
+    dailyDone = {};
+    saveDaily();
     // A deliberate wipe must beat the usual monotonic merge, otherwise the
     // remote tally would flow straight back in on the next sync.
     forceTodoCompletionsReset = true;
@@ -2018,7 +2168,7 @@
   }
 
   async function createPersonalSyncGist(token) {
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, dailyTodos: [], deletedDailyIds: {}, dailyDone: {}, updatedAt: 0 };
     const res = await fetch("https://api.github.com/gists", {
       method: "POST",
       headers: {
@@ -2047,7 +2197,7 @@
     if (!res.ok) throw new Error(res.status === 401 ? "Invalid token" : `GitHub error ${res.status}`);
     const gist = await res.json();
     const raw = gist.files && gist.files[GIST_FILENAME] && gist.files[GIST_FILENAME].content;
-    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, updatedAt: 0 };
+    const empty = { habits: [], deletedIds: {}, todos: [], deletedTodoIds: {}, todoCompletions: 0, todoLog: {}, memories: [], deletedMemoryIds: {}, dailyTodos: [], deletedDailyIds: {}, dailyDone: {}, updatedAt: 0 };
     if (!raw) return empty;
     try {
       const parsed = JSON.parse(raw);
@@ -2060,6 +2210,9 @@
         todoLog: parsed.todoLog || {},
         memories: Array.isArray(parsed.memories) ? parsed.memories : [],
         deletedMemoryIds: parsed.deletedMemoryIds || {},
+        dailyTodos: Array.isArray(parsed.dailyTodos) ? parsed.dailyTodos : [],
+        deletedDailyIds: parsed.deletedDailyIds || {},
+        dailyDone: parsed.dailyDone || {},
         updatedAt: parsed.updatedAt || 0,
       };
     } catch {
@@ -2101,6 +2254,39 @@
     }
     const kept = [...byId.values()].filter((m) => !deleted[m.id] || deleted[m.id] < (m.updatedAt || 0));
     return { memories: kept, deletedMemoryIds: deleted };
+  }
+
+  // Daily to-do ticks merge per (day, item): whichever side changed it last
+  // wins, so un-ticking on one device sticks on the others.
+  function mergeDailyDone(a, b) {
+    const out = {};
+    for (const src of [b || {}, a || {}]) {
+      for (const [day, ids] of Object.entries(src)) {
+        const slot = out[day] || (out[day] = {});
+        for (const [id, ts] of Object.entries(ids)) {
+          if (slot[id] === undefined || Math.abs(ts) >= Math.abs(slot[id])) slot[id] = ts;
+        }
+      }
+    }
+    return out;
+  }
+
+  function mergeDaily(local, remote) {
+    const deleted = mergeCountMaps(local.deletedDailyIds || {}, remote.deletedDailyIds || {});
+    const byId = new Map();
+    for (const t of remote.dailyTodos || []) byId.set(t.id, t);
+    for (const t of local.dailyTodos || []) {
+      const existing = byId.get(t.id);
+      if (!existing || (t.updatedAt || 0) >= (existing.updatedAt || 0)) byId.set(t.id, t);
+    }
+    return {
+      dailyTodos: [...byId.values()].filter((t) => !deleted[t.id] || deleted[t.id] < (t.updatedAt || 0)),
+      deletedDailyIds: deleted,
+      // A deliberate "Reset all" on this device beats the remote history.
+      dailyDone: forceTodoCompletionsReset
+        ? { ...(local.dailyDone || {}) }
+        : mergeDailyDone(local.dailyDone, remote.dailyDone),
+    };
   }
 
   function mergeData(local, remote) {
@@ -2163,6 +2349,7 @@
         ? { ...(local.todoLog || {}) }
         : mergeCountMaps(local.todoLog || {}, remote.todoLog || {}),
       ...mergeMemories(local, remote),
+      ...mergeDaily(local, remote),
       updatedAt: Date.now(),
     };
   }
@@ -2200,7 +2387,7 @@
     try {
       const gistId = await ensureSyncGistId(token);
       const remote = await fetchRemote(token, gistId);
-      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions, todoLog, memories, deletedMemoryIds };
+      const local = { habits, deletedIds, todos, deletedTodoIds, todoCompletions, todoLog, memories, deletedMemoryIds, dailyTodos, deletedDailyIds, dailyDone };
       const merged = mergeData(local, remote);
 
       habits = merged.habits;
@@ -2214,6 +2401,10 @@
       deletedMemoryIds = merged.deletedMemoryIds;
       save(MEMORIES_KEY, memories);
       save(DELETED_MEMORIES_KEY, deletedMemoryIds);
+      dailyTodos = merged.dailyTodos;
+      deletedDailyIds = merged.deletedDailyIds;
+      dailyDone = merged.dailyDone;
+      saveDaily();
       save(STORAGE_KEY, habits);
       save(DELETED_KEY, deletedIds);
       save(TODOS_KEY, todos);
